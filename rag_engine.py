@@ -1,6 +1,7 @@
 import os
 import re
 import time
+import shutil
 from typing import List, Dict, Tuple, Optional, Any
 
 import pandas as pd
@@ -133,11 +134,14 @@ def get_pdk_exceedances(row: pd.Series, pdk_dict: Dict[str, float]) -> List[str]
             continue
         value = row[param]
         is_oxygen = 'кислород' in param.lower()
-
+        
         if is_oxygen:
-            if value < pdk and value > 0:
+            # Если кислород в норме (>= 6.0), мы его ИГНОРИРУЕМ и не добавляем в список превышений
+            if value >= pdk:
+                continue 
+            else:
                 ratio = pdk / value
-                excesses.append(f"{param}: {value} мг/л (норма ≥{pdk}) ×{ratio:.1f}")
+                excesses.append(f"{param}: {value} мг/л (нарушение, норма ≥{pdk})")
         else:
             if value > pdk:
                 ratio = value / pdk
@@ -192,8 +196,8 @@ def generate_documents(df: pd.DataFrame, pdk_dict: Dict[str, float]) -> List[Doc
             f"Количество превышений: {count_exc}", ""
         ]
 
-        # 🔥 ИЗМЕНЕНИЕ: Добавляем в контекст ТОЛЬКО те параметры, которые являются превышениями.
-        # Это лишает нейросеть возможности "увидеть" нормальный кислород и начать его делить.
+        # Добавляем в контекст ТОЛЬКО реальные превышения.
+        # Нормальный кислород сюда не попадет никогда.
         if excesses:
             lines.append("Зафиксированные превышения:")
             lines.extend([f"   • {e}" for e in excesses])
@@ -313,7 +317,6 @@ def setup_rag_chain(
 
     retriever = FilteredRetriever(vectorstore=vectorstore, k_retrieval=k_retrieval)
 
-    # 🔥 ИСПРАВЛЕННЫЙ ПРОМПТ: Запрет на самостоятельный расчет
     SYSTEM_PROMPT = """Ты — "LLM-ассистент по водным объектам", эксперт по качеству воды рек Кемеровской области (данные 2012–2024 гг.)
 
 === ГЛАВНОЕ ПРАВИЛО РАБОТЫ С ДАННЫМИ ===
@@ -334,7 +337,7 @@ def setup_rag_chain(
 
 [БЛОК 2: ПРЕВЫШЕНИЯ ПДК]
 {{Для КАЖДОГО створа и года — отдельный подблок}}
-⚠️ ВАЖНО: Просто скопируй готовый список из раздела "Зафиксированные превышения:" или "Превышений ПДК не зафиксировано" в контексте. НЕ добавляй ничего от себя.
+️ ВАЖНО: Просто скопируй готовый список из раздела "Зафиксированные превышения:" или "Превышений ПДК не зафиксировано" в контексте. НЕ добавляй ничего от себя.
 {{Скопированный список или фраза "Превышений ПДК не зафиксировано."}}
 
 [БЛОК 3: ВЫВОД]
@@ -376,7 +379,12 @@ def initialize_system(
 ):
     embedding_model, llm = setup_llm_client()
 
-    # 🔥 ПРИНУДИТЕЛЬНОЕ ПЕРЕСОЗДАНИЕ ИНДЕКСА (чтобы убрать старый кэш с ошибкой)
+    # 🔥 ПРИНУДИТЕЛЬНОЕ УДАЛЕНИЕ СТАРОГО ИНДЕКСА
+    if os.path.exists(index_path):
+        print(f"🔥 Обнаружен старый индекс. Удаляем: {index_path}")
+        shutil.rmtree(index_path)
+        print("✅ Старый индекс удален. Будет создан новый.")
+
     print("🔄 Создание нового индекса с актуальными правилами...")
     df_clean, pdk_dict = load_and_parse_excel(file_path)
     df_clean = clean_data(df_clean)
